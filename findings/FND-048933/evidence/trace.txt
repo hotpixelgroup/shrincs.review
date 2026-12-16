@@ -1,0 +1,64 @@
+Static trace, written by hand from a read-only copy of SatoshiPortal/bdk-hashcover
+src/shrincs/state.rs at 30a15c6995f0318682f0fbda78baf60ad2d5305c (git blob
+783e56d97bda13495722319a70db2b6bd71c3b44, matching the pin record). Nothing from the
+crate was built or run. The filesystem behaviour below is standard POSIX and Linux
+behaviour stated from documentation; it was not tested.
+
+Code facts (line numbers in state.rs)
+1. L17-18, L255-257, L415-416: the docs say an exhausted key stays exhausted and call the
+   marker permanent ("survives any late writer").
+2. L314-319 open(): fs::create_dir_all(dir); no check of the owner or mode of an existing
+   directory. L286-299 limit the docs' caveats to backups, snapshots, copies and sync.
+3. L321-323 path(): file names are "<public key>.<extension>", so every name is
+   predictable from the public key.
+4. L326-335 lock(): OpenOptions::new().write(true).create_new(true). O_CREAT|O_EXCL fails
+   on any existing name, including a dangling symlink; it never follows a final link.
+5. L337-340 read(): if <key>.exhausted try_exists() is true, the state is Exhausted.
+   try_exists follows symlinks; a dangling link or a missing name gives Ok(false).
+6. L341-355 read(): otherwise <key>.state is opened and parsed (key-bound, checksummed).
+7. L358-374 write(): File::create(<key>.tmp), sync, rename onto <key>.state, sync dir.
+8. L414-424 mark_exhausted(): File::create(<key>.exhausted) (O_CREAT|O_TRUNC, no O_EXCL,
+   no O_NOFOLLOW), write "exhausted\n", sync the file, sync self.dir, Ok(()).
+   <key>.state is not changed: it still holds Next(n).
+9. L392-412 reserve(): takes the lock, calls read(); for Next(n) it writes Next(n+1) and
+   returns Some(n).
+
+Sequence (precondition: store directory is sticky and another local account can create
+names in it; following that account's links or opening its files is not blocked)
+a. Before the wallet calls mark_exhausted, the other account creates <key>.exhausted
+   either as a symlink to a path it controls (target absent), or as a regular file it
+   owns and that the wallet's user may write.
+b. mark_exhausted: File::create follows the link and creates the target at the other
+   path (or truncates and writes the other account's file). Both syncs succeed. Ok(()).
+c. read() now sees the marker (try_exists true through the link): Exhausted. So far as
+   documented.
+d. The other account removes the target, or the link, or its own file. In a sticky
+   directory it may remove names it owns. No rename by the wallet is involved, so the
+   sticky-directory rename refusal that stops the .tmp route does not arise.
+e. read(): try_exists gives Ok(false); <key>.state is parsed and gives Next(n) as it was
+   before step b.
+f. reserve() returns Some(n), Some(n+1), ... from a key the caller had declared
+   exhausted after mark_exhausted returned Ok(()).
+
+Durability side note: in step b the store directory sync (L422) covers the link's own
+entry, which already existed, not the directory entry of the target the call created.
+
+Where the precondition holds
+- Directory not sticky, writable by the other account: it could delete the marker or
+  replace <key>.state directly; this route adds nothing.
+- Same user: adds nothing.
+- Linux fs.protected_symlinks=1 (common default): refuses following another user's link
+  in a world-writable sticky directory, not in a group-writable sticky one.
+- Linux fs.protected_regular=1 covers world-writable sticky directories; =2 adds
+  group-writable ones. At 0 neither applies.
+- macOS and BSD have neither protection.
+- A directory created by open() is normally 0755 under the wallet's user, which no one
+  else can write.
+
+Contrast
+- lock() uses create_new: an existing name of any kind makes it fail closed (Locked).
+- The .tmp routes in write() fail closed in a sticky directory: the final rename of a
+  name owned by another account is refused, and the key-bound record rejects a record
+  for another key (L491).
+- The marker route has no rename and no record check, so it is the one path that is
+  not closed in this setup.
