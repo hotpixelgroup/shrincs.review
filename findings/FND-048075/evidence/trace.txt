@@ -1,0 +1,51 @@
+Static trace (not executed; protocol F2). Written by the finder.
+
+Target: SatoshiPortal/bdk-hashcover, branch miniscript, commit 6db34cb14f8b40e9a9603f52b5036f554a472d39
+Blobs (match the pin record):
+  src/descriptor/mr.rs   26423bdf503998c78cc81c722f538729c380d0ab
+  src/descriptor/key.rs  af31d50570b59a49d834fae9dc73305481a85fc9
+  src/descriptor/mod.rs  c1f344b69d164eaeb1b79b362cd12fe56a352305
+  Cargo.toml             3af27c259b38cd6654ae97da24c0a15cb1d6b881
+
+Input: mr(pk_mr(T/0)), T = the depth-255 tpub in depth255-output.txt.
+
+Parse path, Descriptor::<DescriptorPublicKey>::from_str:
+  mod.rs 995-1000     "mr(" prefix -> Mr::from_str
+  mr.rs  1185-1199    Mr::from_str -> Mr::from_tree_node(MrTreeNode::from_tree(..)) at 1195
+  mr.rs  889-896      MrTreeNode::from_tree parses each ECC key with Pk::from_str
+  mr.rs  699-710      a bare key (not shrincs(..)) becomes MrTreeKey::Ecc
+  key.rs 800ff        parse_xkey_deriv: Xpub::from_str, path [0], Wildcard::None; no depth check
+  mr.rs  945-970      from_tree_node: height, uncompressed, multipath checks, then try_concrete()? at 968
+  mr.rs  831-840      try_concrete: DefiniteDescriptorKey::from_str(&pk.to_string()), then
+                      def.derive_public_key(&secp).ok()
+  key.rs 1063-1069    DefiniteDescriptorKey::new: rejects wildcard / multipath / hardened step only -> Ok
+  key.rs 1033-1058    derive_public_key: xkey.derive_pub(secp, path)
+                      Ok -> key; CannotDeriveFromHardenedKey -> Err(HardenedChild);
+                      any other Err(e) -> unreachable!("cryptographically unreachable: {}", e)  (line 1051)
+
+bitcoin crate: Cargo.toml line 26 requires bitcoin "0.32.6" (caret); no Cargo.lock on the branch.
+  rust-bitcoin tag bitcoin-0.32.6, bitcoin/src/bip32.rs:
+    735-745  Xpub::derive_pub loops ckd_pub over the path
+    770-785  Xpub::ckd_pub: depth: self.depth.checked_add(1).ok_or(Error::MaximumDepthExceeded)?  (line 780)
+    789-815  Xpub::decode: depth: data[4] (any value 0-255 accepted)
+  The same checked_add line is present at every tag 0.32.6 to 0.32.11 and 0.32.100 to 0.32.103.
+  At depth 255 ckd_pub returns Error::MaximumDepthExceeded -> key.rs line 1051 -> panic.
+  The .ok() in try_concrete is never reached because the panic is inside derive_public_key.
+
+Derivation path, Descriptor::at_derivation_index on mr(pk_mr(T/*)):
+  parse: DefiniteDescriptorKey::from_str fails on the wildcard -> try_concrete gives Ok(None); no panic.
+  mod.rs 659-677      at_derivation_index -> translate_pk with Derivator
+  key.rs 659-683      DescriptorPublicKey::at_derivation_index -> T/n (Ok)
+  mr.rs  1114-1121    Mr::translate_pk -> Mr::from_tree_node -> try_concrete -> same panic,
+                      before expect_translator_err at mod.rs 676 is reached.
+
+Comparison:
+  upstream rust-miniscript tag miniscript-12.3.7, src/descriptor/key.rs: derive_public_key is
+    identical (unreachable! at line 1056), but Descriptor::from_str does not derive keys, so a plain
+    parse does not panic there; a later derive call is needed.
+  upstream rust-miniscript master (adf262b349c2837d6e3368c3e057568710c442c8), src/descriptor/key.rs:
+    DescriptorPublicKey::from_str rejects xpubs whose depth plus steps exceeds 255 (lines 755-760,
+    MalformedKeyDataKind::MaximumDepthExceeded) and DefiniteDescriptorKey::new returns
+    NonDefiniteKeyError::MaximumDepthExceeded (lines 1478-1490).
+  shrincsnet/rust-miniscript-dev at 5365f5e14b8cd98ed564e226441faf93ed03565c, src/descriptor/mr.rs:
+    no try_concrete and no derive_public_key call; the parse-time trigger is new in the bdk-hashcover fork.

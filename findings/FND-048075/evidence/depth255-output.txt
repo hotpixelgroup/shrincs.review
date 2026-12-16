@@ -1,0 +1,4 @@
+len 78 version 043587cf depth 255 pubkey_prefix 0x2
+tpub tpubMNCYNikUKj5Ng7XPwqT2nw9NdxJgXsfFRQj8ShoAHaT2cffmL9fQUypdgMvkdd9mjF7CtZDo2QdagJXG9Zm9SxC8Kgwsy3bLSuPfMGAjvkD
+roundtrip True checks: depth+1 = 256 > 255: True
+descriptor body: mr(pk_mr(tpubMNCYNikUKj5Ng7XPwqT2nw9NdxJgXsfFRQj8ShoAHaT2cffmL9fQUypdgMvkdd9mjF7CtZDo2QdagJXG9Zm9SxC8Kgwsy3bLSuPfMGAjvkD/0))
